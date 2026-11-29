@@ -8,7 +8,6 @@ import {ClipboardCheck,SearchCheck,LogOut,ShieldCheck,LockKeyhole,Mail,ArrowRigh
 type Q={id:string;prompt:string;options:string[];parent_question_id?:string|null;position:number;image_url?:string|null;video_url?:string|null};
 type ParticipantProfile={user_id:string;full_name:string;matric_number:string;department:string;email:string};
 type Result={status:string;message?:string;score?:number;max_score?:number;submitted_at?:string;participant_name?:string};
-function stableHash(value:string){let h=2166136261;for(let i=0;i<value.length;i++){h^=value.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export default function ParticipantQuiz(){
  const {slug}=useParams<{slug:string}>();
  const userIdRef=useRef<string|null>(null);
@@ -83,8 +82,7 @@ export default function ParticipantQuiz(){
  if(gateState.required&&!gateState.accepted)return <main className="quizwrap"><Brand/><section className="panel participant-auth"><span className="eyebrow">ASSESSMENT ACCESS</span><h2>Open this quiz from its WeShare lesson</h2><p>This assessment requires a fresh access pass. Return to the linked lesson on WeShare EduTech and open the quiz from there.</p></section></main>;
  if(!quiz)return <main className="quizwrap"><Brand/><section className="panel">{message||"Loading assessment…"}</section></main>;
  const primary:Q[]=(quiz.questions||[]).filter((q:Q)=>!q.parent_question_id).slice();
- const seed=(session?.user?.id||"guest")+":"+slug;const randomizedPrimary=[...primary].sort((a,b)=>stableHash(seed+":"+a.id)-stableHash(seed+":"+b.id)||a.id.localeCompare(b.id));
- const steps:{q:Q}[]=randomizedPrimary.map(q=>({q}));
+ const steps:{q:Q}[]=primary.map(q=>({q}));
  const activeStep=Math.min(currentStep,Math.max(0,steps.length-1));const current=steps[activeStep];
  const currentFollowups=current&&quiz.mode==="tutorial"&&unlocked[current.q.id]?(followups[current.q.id]||[]):[];
  const currentGroupComplete=!!current&&answers[current.q.id]!==undefined&&currentFollowups.every(q=>answers[q.id]!==undefined);
