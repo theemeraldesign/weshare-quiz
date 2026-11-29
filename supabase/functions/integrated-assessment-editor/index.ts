@@ -62,7 +62,7 @@ Deno.serve(async (req: Request) => {
       if (quiz.mode === "tutorial") {
         for (const parent of primary) {
           const remedials = questions.filter((question: any) => question.kind === "remedial" && question.parent_question_id === parent.id);
-          if (remedials.length !== 2) throw new Error("Each tutorial primary question needs exactly two follow-up questions");
+          if (remedials.length !== 0 && remedials.length !== 2) throw new Error("A primary question must have either zero or exactly two remedial questions");
         }
       }
       const { error: updateError } = await admin.from("quizzes").update({ status: "published" }).eq("id", quiz.id);
@@ -97,7 +97,7 @@ Deno.serve(async (req: Request) => {
       const displayName = [profile.surname, profile.othernames].filter(Boolean).join(" ") || profile.username || row.participant_name;
       return { ...row, participant_name: displayName };
     });
-    return json({ quiz, version_id: version.id, version_number: version.version_number, questions, submissions: visibleSubmissions }, 200, origin);
+    return json({ quiz: { ...quiz, questions_per_participant: version.snapshot?.questions_per_participant ?? questions.filter((q: any) => q.kind !== "remedial").length }, version_id: version.id, version_number: version.version_number, questions, submissions: visibleSubmissions }, 200, origin);
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Unable to load assessment" }, 400, origin);
   }
