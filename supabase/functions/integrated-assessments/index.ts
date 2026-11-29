@@ -351,7 +351,7 @@ Deno.serve(async (req: Request) => {
         const followups = question.kind === "primary" && !existing.is_correct
           ? (version.snapshot?.questions || []).filter((item: any) => item.kind === "remedial" && item.parent_question_id === questionId).map(({ correct_option, ...item }: any) => item)
           : [];
-        return json({ selected_option: existing.selected_option, is_correct: existing.is_correct, unlocks_remedial: question.kind === "primary" && !existing.is_correct, followups }, 200, origin);
+        return json({ selected_option: existing.selected_option, is_correct: existing.is_correct, unlocks_remedial: question.kind === "primary" && !existing.is_correct && followups.length === 2, followups }, 200, origin);
       }
       const correct = selected === Number(question.correct_option);
       const { error: lockError } = await admin.from("edutech_tutorial_answer_locks").insert({
@@ -397,6 +397,7 @@ Deno.serve(async (req: Request) => {
         const required = [...primary];
         for (const parent of incorrectPrimary) {
           const remedials = questions.filter((q: any) => q.kind === "remedial" && q.parent_question_id === parent.id);
+          if (remedials.length === 0) continue;
           if (remedials.length !== 2 || remedials.some((q: any) => !lockMap.has(q.id))) throw new Error("Complete both unlocked follow-up questions before submitting");
           required.push(...remedials);
         }
