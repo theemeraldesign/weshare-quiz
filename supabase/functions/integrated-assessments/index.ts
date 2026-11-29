@@ -287,7 +287,7 @@ Deno.serve(async (req: Request) => {
         attempt_number: attemptNumber, expires_at: expiresAt, selected_question_ids: selectedQuestionIds,
       });
       if (sessionError) throw sessionError;
-      const questions = selectedQuestions.map((q: any) => ({
+      const questions = selectedPrimary.map((q: any) => ({
         id: q.id, parent_question_id: q.parent_question_id, position: q.position,
         kind: q.kind, prompt: q.prompt, options: q.options, points: q.points, image_url: q.image_url, video_url: q.video_url,
       }));
