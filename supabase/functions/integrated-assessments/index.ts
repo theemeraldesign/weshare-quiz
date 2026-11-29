@@ -14,6 +14,15 @@ const sha256 = async (value: string) => {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 };
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map((b) => b.toString(16).padStart(2, "0")).join("");
+function secureShuffle<T>(items: T[]): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const value = crypto.getRandomValues(new Uint32Array(1))[0];
+    const j = value % (i + 1);
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
@@ -39,7 +48,7 @@ async function verifyLessonOwner(user: any, lessonId: string) {
 async function getSession(body: any, userId: string) {
   const token = String(body.session_token || "");
   if (token.length < 32) throw new Error("Assessment session is missing");
-  const { data, error } = await admin.from("edutech_integration_sessions").select("id,edutech_user_id,lesson_id,quiz_id,quiz_version_id,attempt_number,expires_at,revoked_at,created_at").eq("token_hash", await sha256(token)).maybeSingle();
+  const { data, error } = await admin.from("edutech_integration_sessions").select("id,edutech_user_id,lesson_id,quiz_id,quiz_version_id,attempt_number,expires_at,revoked_at,created_at,selected_question_ids").eq("token_hash", await sha256(token)).maybeSingle();
   if (error || !data || data.edutech_user_id !== userId || data.revoked_at || new Date(data.expires_at).getTime() <= Date.now()) {
     throw new Error("Assessment session expired. Reopen the lesson to continue.");
   }
@@ -87,7 +96,7 @@ async function createOrUpdateIntegratedQuiz(user: any, payload: any) {
     const primaryIndexes = questionsInput.map((q: any, i: number) => q.kind !== "remedial" ? i : -1).filter((i: number) => i >= 0);
     for (const primaryIndex of primaryIndexes) {
       const remedials = questionsInput.filter((q: any) => q.kind === "remedial" && Number(q.parent_index) === primaryIndex);
-      if (remedials.length !== 2) throw new Error("Each primary tutorial question needs exactly two remedial questions");
+      if (remedials.length !== 0 && remedials.length !== 2) throw new Error("A primary question must have either zero or exactly two remedial questions");
     }
     if (questionsInput.some((q: any) => q.kind === "remedial" && !primaryIndexes.includes(Number(q.parent_index)))) {
       throw new Error("Each remedial question must belong to a primary question");
@@ -106,6 +115,7 @@ async function createOrUpdateIntegratedQuiz(user: any, payload: any) {
     time_limit_minutes: payload.time_limit_minutes == null ? null : Math.max(1, Math.min(600, Number(payload.time_limit_minutes))),
     participant_fields: Array.isArray(payload.participant_fields) ? payload.participant_fields.slice(0,20).map((field: any) => ({ label: String(field.label || "").trim().slice(0,80), required: !!field.required })).filter((field: any) => field.label) : [],
     allow_retakes: payload.allow_retakes !== false,
+    questions_per_participant: Math.max(1, Math.min(questionsInput.filter((q: any) => q.kind !== "remedial").length, Math.floor(Number(payload.questions_per_participant) || questionsInput.filter((q: any) => q.kind !== "remedial").length))),
   };
   let quizId = existing?.id;
   if (!quizId) {
@@ -260,19 +270,31 @@ Deno.serve(async (req: Request) => {
       const attemptNumber = (attemptsUsed || 0) + 1;
       const canAttempt = (quiz.allow_retakes !== false || attemptNumber === 1) && (!quiz.attempt_limit || attemptNumber <= quiz.attempt_limit);
       const version = await snapshotForQuiz(quiz);
+      const allQuestions = version.snapshot?.questions || [];
+      const primaryBank = allQuestions.filter((q: any) => q.kind !== "remedial");
+      const requestedCount = Number(version.snapshot?.questions_per_participant) || primaryBank.length;
+      const questionCount = Math.max(1, Math.min(primaryBank.length, Math.floor(requestedCount)));
+      const selectedPrimary = secureShuffle(primaryBank).slice(0, questionCount);
+      const selectedQuestions = selectedPrimary.flatMap((parent: any) => [
+        parent,
+        ...allQuestions.filter((q: any) => q.kind === "remedial" && q.parent_question_id === parent.id),
+      ]);
+      const selectedQuestionIds = selectedQuestions.map((q: any) => q.id);
       const sessionToken = randomToken();
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       const { error: sessionError } = await admin.from("edutech_integration_sessions").insert({
-        token_hash: await sha256(sessionToken), edutech_user_id: userId, lesson_id: lessonId, quiz_id: quizId, quiz_version_id: version.id, attempt_number: attemptNumber, expires_at: expiresAt,
+        token_hash: await sha256(sessionToken), edutech_user_id: userId, lesson_id: lessonId, quiz_id: quizId, quiz_version_id: version.id,
+        attempt_number: attemptNumber, expires_at: expiresAt, selected_question_ids: selectedQuestionIds,
       });
       if (sessionError) throw sessionError;
-      const questions = (version.snapshot?.questions || []).map((q: any) => ({
+      const questions = selectedQuestions.map((q: any) => ({
         id: q.id, parent_question_id: q.parent_question_id, position: q.position,
         kind: q.kind, prompt: q.prompt, options: q.options, points: q.points, image_url: q.image_url, video_url: q.video_url,
       }));
       return json({ session_token: sessionToken, expires_at: expiresAt, version_id: version.id, attempts_used: attemptsUsed || 0, attempt_number: attemptNumber, can_attempt: canAttempt,
         quiz: { id: quiz.id, title: version.snapshot.title, description: version.snapshot.description, mode: version.snapshot.mode,
-          time_limit_minutes: version.snapshot.time_limit_minutes, participant_fields: version.snapshot.participant_fields, attempt_limit: quiz.attempt_limit, release_mode: quiz.release_mode, questions } }, 200, origin);
+          time_limit_minutes: version.snapshot.time_limit_minutes, participant_fields: version.snapshot.participant_fields, attempt_limit: quiz.attempt_limit, release_mode: quiz.release_mode,
+          questions_per_participant: questionCount, question_bank_size: primaryBank.length, questions } }, 200, origin);
     }
 
     const user = await authenticateEduTech(req);
@@ -316,7 +338,7 @@ Deno.serve(async (req: Request) => {
       const questionId = String(payload.question_id || "");
       const selected = Number(payload.selected_option);
       const question = (version.snapshot?.questions || []).find((item: any) => item.id === questionId);
-      if (!question || !["primary", "remedial"].includes(question.kind)) throw new Error("Tutorial question not found");
+      if (!question || !["primary", "remedial"].includes(question.kind) || (Array.isArray(session.selected_question_ids) && session.selected_question_ids.length && !session.selected_question_ids.includes(questionId))) throw new Error("Tutorial question not found");
       if (!Number.isInteger(selected) || selected < 0 || selected >= question.options.length) throw new Error("Choose a valid answer");
       if (question.kind === "remedial") {
         const { data: parentLock } = await admin.from("edutech_tutorial_answer_locks").select("is_correct")
@@ -339,8 +361,8 @@ Deno.serve(async (req: Request) => {
       const followups = question.kind === "primary" && !correct
         ? (version.snapshot?.questions || []).filter((item: any) => item.kind === "remedial" && item.parent_question_id === questionId).map(({ correct_option, ...item }: any) => item)
         : [];
-      if (question.kind === "primary" && !correct && followups.length !== 2) throw new Error("This tutorial question is missing its two follow-up questions");
-      return json({ selected_option: selected, is_correct: correct, unlocks_remedial: question.kind === "primary" && !correct, followups }, 200, origin);
+      if (question.kind === "primary" && !correct && followups.length === 1) throw new Error("This tutorial question has an incomplete remedial pair");
+      return json({ selected_option: selected, is_correct: correct, unlocks_remedial: question.kind === "primary" && !correct && followups.length === 2, followups }, 200, origin);
     }
     if (action === "submit") {
       if (quiz.status !== "published") throw new Error("This assessment is closed");
@@ -359,7 +381,9 @@ Deno.serve(async (req: Request) => {
       if (quiz.allow_retakes === false && attemptNumber > 1) throw new Error("You have already submitted this assessment");
       if (quiz.attempt_limit && attemptNumber > quiz.attempt_limit) throw new Error("You have used all permitted attempts");
       const answers = payload.answers && typeof payload.answers === "object" ? payload.answers : {};
-      const questions = version.snapshot?.questions || [];
+      const allQuestions = version.snapshot?.questions || [];
+      const selectedIds = new Set(Array.isArray(session.selected_question_ids) && session.selected_question_ids.length ? session.selected_question_ids : allQuestions.map((q: any) => q.id));
+      const questions = allQuestions.filter((q: any) => selectedIds.has(q.id));
       let score = 0, maxScore = 0;
       const answerRows: any[] = [];
       if (quiz.mode === "tutorial") {
