@@ -43,6 +43,13 @@ export default function ParticipantQuiz(){
     else saved=created;
    }
    if(!active)return;
+   const platformEmail=(user.email||"").trim().toLowerCase();
+   if(!platformEmail){setMessage("Your Google account does not have a verified email address.");setParticipantLoading(false);return}
+   if((saved.email||"").trim().toLowerCase()!==platformEmail){
+    const {error:emailSyncError}=await db!.from("participant_profiles").update({email:platformEmail}).eq("user_id",user.id);
+    if(emailSyncError){setMessage(emailSyncError.message);setParticipantLoading(false);return}
+    saved={...saved,email:platformEmail};
+   }
    setProfile(saved);
    const next:Record<string,string>={};
    for(const f of quiz.participant_fields||[]){
@@ -86,7 +93,7 @@ export default function ParticipantQuiz(){
  const activeStep=Math.min(currentStep,Math.max(0,steps.length-1));const current=steps[activeStep];
  const currentFollowups=current&&quiz.mode==="tutorial"&&unlocked[current.q.id]?(followups[current.q.id]||[]):[];
  const currentGroupComplete=!!current&&answers[current.q.id]!==undefined&&currentFollowups.every(q=>answers[q.id]!==undefined);
- const participantFields:any[]=quiz.participant_fields||[];
+ const participantFields:any[]=(quiz.participant_fields||[]).filter((field:any)=>!["email","email address"].includes(String(field.label||"").trim().toLowerCase()));
  const fieldKey=(label:string)=>String(label).trim().toLowerCase();
  const participantFieldValue=(field:any)=>extra[field.label]??(
   ["name","full name"].includes(fieldKey(field.label))?profile?.full_name||"":
@@ -105,17 +112,18 @@ export default function ParticipantQuiz(){
  }
  async function submit(e:React.FormEvent){e.preventDefault();if(!profile){setMessage("Complete your participant profile first.");return}
   const details:Record<string,string>={...extra};
+  for(const key of Object.keys(details))if(["email","email address"].includes(key.trim().toLowerCase()))delete details[key];
   for(const field of participantFields){const key=fieldKey(field.label);if(details[field.label]===undefined)details[field.label]=participantFieldValue(field);if(field.required&&!String(details[field.label]||"").trim()){setMessage("Please enter "+field.label+".");return}}
   const detailFor=(keys:string[],fallback:string)=>{const found=participantFields.find((field:any)=>keys.includes(fieldKey(field.label)));return found?String(details[found.label]||"").trim():fallback};
   const participantName=detailFor(["name","full name"],profile.full_name);
-  const participantEmail=detailFor(["email","email address"],profile.email||session?.user?.email||"").toLowerCase();
+  const participantEmail=String(session?.user?.email||"").trim().toLowerCase();
   const participantMatric=detailFor(["matric number","matric no","matriculation number"],profile.matric_number);
   const participantDepartment=detailFor(["department"],profile.department);
   if(!participantName||!participantEmail){setMessage("Please provide your name and email address.");return}
   const required=quiz.mode==="exam"?primary:[...primary,...Object.values(followups).flat()];
   if(required.some(q=>answers[q.id]===undefined)){setMessage("Please answer every available question before submitting.");return}
   setBusy(true);setMessage("");const payload=required.map(q=>({question_id:q.id,selected_option:answers[q.id]}));
-  const {error:profileError}=await db!.from("participant_profiles").update({full_name:participantName,email:participantEmail,matric_number:participantMatric,department:participantDepartment}).eq("user_id",profile.user_id);
+  const {error:profileError}=await db!.from("participant_profiles").update({full_name:participantName,email:String(session?.user?.email||"").trim().toLowerCase(),matric_number:participantMatric,department:participantDepartment}).eq("user_id",profile.user_id);
   if(profileError){setBusy(false);setMessage(profileError.message);return}
   const updatedProfile={...profile,full_name:participantName,email:participantEmail,matric_number:participantMatric,department:participantDepartment};
   setProfile(updatedProfile);
